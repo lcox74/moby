@@ -37,9 +37,6 @@ func parent() {
 			syscall.CLONE_NEWPID |
 			syscall.CLONE_NEWNS |
 			syscall.CLONE_NEWIPC,
-
-		// No user namespace: setup runs as this host's root, and the app is
-		// started as uid/gid 1000 (see Credential in child()).
 	}
 
 	cmd.Stdin = os.Stdin
@@ -87,23 +84,8 @@ func child() {
 
 	must(os.Chdir("/app"))
 
-	fmt.Println("[+] Change User...")
-
-	cmd := exec.Command(
-		"/bin/ls",
-		[]string{
-			"-la",
-			"/usr/local/bin/python3.15",
-		}...,
-	)
-
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	must(cmd.Run())
-
 	fmt.Println("[+] Starting Python...")
-	cmd = exec.Command(
+	cmd := exec.Command(
 		"/usr/local/bin/python",
 		[]string{
 			"-m", "uvicorn", "main:app",
