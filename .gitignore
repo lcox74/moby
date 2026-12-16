@@ -1,0 +1,13 @@
+# Built binary
+/moby
+
+# Generated rootfs (rebuild with `just rootfs`)
+/rootfs.tar.gz
+/rootfs.tar.gz.tmp
+
+# Leftovers from extracting a rootfs into src/
+/src/tmp/
+/src/.dockerenv
+
+# OS / editor
+.DS_Store
