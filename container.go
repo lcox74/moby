@@ -65,18 +65,6 @@ func parent() error {
 			syscall.CLONE_NEWIPC,
 	}
 
-	// The cgroup groups the whole container under /moby/<pid>. This is just a
-	// start for a later feature of limiting resources.
-	cg, err := newCgroup()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "[!] Running without a cgroup: %v\n", err)
-	} else {
-		attr.UseCgroupFD = true
-		attr.CgroupFD = int(cg.fd.Fd())
-
-		defer cg.remove()
-	}
-
 	// Stay alive on SIGINT/SIGTERM and pass them to the child, so the
 	// deferred cgroup cleanup still runs when the container is stopped.
 	//
