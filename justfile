@@ -37,6 +37,19 @@ rootfs:
     docker rmi -f {{ image }} >/dev/null
     echo "Removed export container and {{ image }} image"
 
+# On the Linux host: name the container app's UID so ps/htop show a user
+# name and not "1000". Run as root. Skips if the UID is already taken.
+host-user name="moby" uid="1000":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if getent passwd {{ uid }} >/dev/null; then
+        echo "UID {{ uid }} is already $(getent passwd {{ uid }} | cut -d: -f1)"
+        exit 0
+    fi
+    useradd --system --no-create-home --shell /usr/sbin/nologin \
+        --uid {{ uid }} --user-group {{ name }}
+    echo "Created host user {{ name }} ({{ uid }})"
+
 # Remove the built binary, plus any export containers or image left behind
 clean:
     rm -f moby

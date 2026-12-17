@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
+	"path/filepath"
 	"syscall"
 )
 
@@ -16,6 +18,15 @@ const (
 
 	// The app runs from appDir as an unprivileged user.
 	appDir = "/app"
+
+	// On the host that runs this, probably create a user for 1000 so it shows as
+	// a nonroot user.
+	//
+	//   useradd --system --no-create-home --shell /usr/sbin/nologin \
+	//	         --uid 1000 --user-group nonroot
+	//
+	// This is optional as it is only for making the process show the user name
+	// instead of just the user id 1000.
 	appUID = 1000
 	appGID = 1000
 )
@@ -30,20 +41,80 @@ var appCommand = []string{
 	"--port", "8080",
 }
 
+const (
+	// childArgv0 is the argv[0] the child is started with, so ps and htop
+	// show it as "moby: container child" and not "/proc/self/exe child". This
+	// is just more cosmetics.
+	childArgv0 = "moby: container"
+
+	// childComm is the child's kernel process name (/proc/<pid>/comm). More
+	// cosmetics.
+	childComm = "moby-init"
+)
+
 // parent re-executes this binary as the child in new UTS, PID, mount and IPC
-// namespaces and waits for it to exit.
+// namespaces, inside its own cgroup, and waits for it to exit.
 func parent() error {
-	return run(exec.Command("/proc/self/exe", childArg), &syscall.SysProcAttr{
+	cmd := exec.Command("/proc/self/exe", childArg)
+	cmd.Args[0] = childArgv0
+
+	attr := &syscall.SysProcAttr{
 		Cloneflags: syscall.CLONE_NEWUTS |
 			syscall.CLONE_NEWPID |
 			syscall.CLONE_NEWNS |
 			syscall.CLONE_NEWIPC,
-	})
+	}
+
+	// The cgroup groups the whole container under /moby/<pid>. This is just a
+	// start for a later feature of limiting resources.
+	cg, err := newCgroup()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[!] Running without a cgroup: %v\n", err)
+	} else {
+		attr.UseCgroupFD = true
+		attr.CgroupFD = int(cg.fd.Fd())
+
+		defer cg.remove()
+	}
+
+	// Stay alive on SIGINT/SIGTERM and pass them to the child, so the
+	// deferred cgroup cleanup still runs when the container is stopped.
+	//
+	// TODO: there is probably a better way of dealing with this
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigs)
+
+	cmd.SysProcAttr = attr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	for {
+		select {
+		case sig := <-sigs:
+			cmd.Process.Signal(sig)
+		case err := <-done:
+			return err
+		}
+	}
+}
+
+// setComm sets this process's kernel name.
+func setComm(name string) error {
+	return os.WriteFile("/proc/self/comm", []byte(name), 0)
 }
 
 // child runs inside the new namespaces: it builds the root filesystem,
 // switches to it and runs the app.
 func child() error {
+	if err := setComm(childComm); err != nil {
+		fmt.Fprintf(os.Stderr, "[!] Could not set process name: %v\n", err)
+	}
+
 	fmt.Println("[+] Starting child...")
 	newRoot, err := setupRoot()
 	if err != nil {
@@ -90,11 +161,26 @@ func setupRoot() (string, error) {
 		return "", fmt.Errorf("extract rootfs: %w", err)
 	}
 
+	if err := mountProc(newRoot); err != nil {
+		return "", err
+	}
+
 	return newRoot, nil
 }
 
-// pivotInto makes newRoot the root of this mount namespace, removes all
-// access to the host filesystem and mounts /proc for the new PID namespace.
+// mountProc mounts a proc for the new PID namespace at newRoot/proc.
+// Make sure we run this before the pivot otherwise it will fail.
+func mountProc(newRoot string) error {
+	return syscall.Mount(
+		"proc", filepath.Join(newRoot, "proc"),
+		"proc",
+		uintptr(syscall.MS_NOSUID|syscall.MS_NODEV|syscall.MS_NOEXEC),
+		"",
+	)
+}
+
+// pivotInto makes newRoot the root of this mount namespace and removes all
+// access to the host filesystem.
 func pivotInto(newRoot string) error {
 	if err := os.Chdir(newRoot); err != nil {
 		return fmt.Errorf("chdir %s: %w", newRoot, err)
@@ -111,12 +197,6 @@ func pivotInto(newRoot string) error {
 	}
 
 	os.Chdir("/")
-
-	// Mount proc for the new PID namespace. docker export always includes
-	// an empty /proc, so the mount point already exists.
-	if err := syscall.Mount("proc", "/proc", "proc", 0, ""); err != nil {
-		return fmt.Errorf("mount /proc: %w", err)
-	}
 
 	return nil
 }
