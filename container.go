@@ -146,8 +146,8 @@ func run(cmd *exec.Cmd, attr *syscall.SysProcAttr) error {
 // returning the path of the new root.
 func setupRoot() (string, error) {
 	// Stop mount changes made here from propagating back to the host.
-	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_SLAVE, ""); err != nil {
-		return "", fmt.Errorf("make / a slave mount: %w", err)
+	if err := syscall.Mount("", "/", "", syscall.MS_REC|syscall.MS_PRIVATE, ""); err != nil {
+		return "", fmt.Errorf("make / a private mount: %w", err)
 	}
 
 	// pivot_root needs the new root to be a mount point.
